@@ -1,6 +1,7 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Музыка</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
 <style>
 :root{--bg:#fff;--fg:#000;--mut:#86868b;--line:#e5e5ea;--card:#f2f2f7;--red:#fa243c}
 @media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--line:#2c2c2e;--card:#1c1c1e}}
@@ -11,7 +12,7 @@ button,.add{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
 .add{color:var(--red);text-align:center;font-weight:600}
 #q{border:0;font:inherit;color:var(--fg)}
 .row{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:8px 0;border-bottom:1px solid var(--line)}
-.art{width:48px;height:48px;border-radius:6px;background:linear-gradient(135deg,#fa243c,#8a2be2);color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+.art{width:48px;height:48px;border-radius:6px;background:linear-gradient(135deg,#fa243c,#8a2be2) center/cover;color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
 .t{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;min-width:0}.t small{display:block;color:var(--mut)}
 .on b,.act{color:var(--red)!important}
 #mini{position:fixed;left:8px;right:8px;bottom:12px;background:var(--card);border-radius:14px;padding:8px;display:flex;gap:12px;align-items:center}
@@ -26,7 +27,7 @@ input[type=range]{width:100%;accent-color:var(--red)}.ctl{display:flex;justify-c
 <div id="out"></div>
 <label class="add">Добавить MP3 с телефона<input id="file" type="file" multiple hidden></label>
 <h3>Плейлист</h3><div id="list"></div>
-<div id="mini"><div class="art">♪</div><button class="t" id="open">Ничего не играет</button><button id="mp">▶</button><button id="mn">⏭</button></div>
+<div id="mini"><div class="art" id="pic">♪</div><button class="t" id="open">Ничего не играет</button><button id="mp">▶</button><button id="mn">⏭</button></div>
 <div id="full" hidden>
 <button id="close" class="act">Свернуть</button><div class="art" id="big">♪</div>
 <div><h2 id="title"></h2><div id="artist" style="color:var(--red)"></div></div>
@@ -35,7 +36,7 @@ input[type=range]{width:100%;accent-color:var(--red)}.ctl{display:flex;justify-c
 <div class="small"><button id="shuf">Перемешать</button><button id="rep">Повтор трека</button></div>
 </div>
 <script>
-const $=id=>document.getElementById(id),a=new Audio();
+const $=id=>document.getElementById(id),a=new Audio(),covers={};
 let tracks=[],mine=[],i=-1,shuf=false,rep=false;
 try{tracks=(JSON.parse(localStorage.getItem("list"))||[]).filter(t=>t.url.startsWith("songs/"))}catch(e){}
 window.Telegram?.WebApp?.ready();window.Telegram?.WebApp?.expand();
@@ -43,9 +44,27 @@ const save=()=>{try{localStorage.setItem("list",JSON.stringify(tracks.filter(t=>
 const time=s=>isFinite(s)?Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0"):"0:00";
 const parse=name=>{const p=name.replace(/\.[^.]+$/,"").split(" - ");
  return {title:p.length>1?p.slice(1).join(" - "):p[0],artist:p.length>1?p[0]:"Неизвестный исполнитель"}};
+function paint(el,url){
+ el.dataset.u=url;
+ const c=covers[url];
+ el.style.backgroundImage=c?`url("${c}")`:"";el.textContent=c?"":"♪";
+}
+function cover(url,source){
+ if(url in covers||!window.jsmediatags)return;
+ covers[url]="";
+ jsmediatags.read(source||new URL(url,location.href).href,{
+  onSuccess:r=>{
+   const p=r.tags.picture;if(!p)return;
+   covers[url]=URL.createObjectURL(new Blob([new Uint8Array(p.data)],{type:p.format}));
+   document.querySelectorAll(".art").forEach(el=>{if(el.dataset.u===url)paint(el,url)});
+  },
+  onError:()=>{}
+ });
+}
 function row(t,mark,click){
  const b=document.createElement("button");b.className="row";
- b.innerHTML='<div class="art">♪</div><div class="t"><b></b><small></small></div><span></span>';
+ b.innerHTML='<div class="art"></div><div class="t"><b></b><small></small></div><span></span>';
+ paint(b.firstChild,t.url);cover(t.url);
  b.querySelector("b").textContent=t.title;b.querySelector("small").textContent=t.artist;
  b.querySelector("span").textContent=mark;b.onclick=click;return b;
 }
@@ -73,11 +92,12 @@ fetch("https://api.github.com/repos/nedzelskyi20/music/contents/songs")
 .catch(()=>{});
 function load(n){
  i=n;const t=tracks[n];a.src=t.url;a.play().catch(()=>{});
- $("title").textContent=$("open").textContent=t.title;$("artist").textContent=t.artist;draw();
+ $("title").textContent=$("open").textContent=t.title;$("artist").textContent=t.artist;
+ paint($("big"),t.url);paint($("pic"),t.url);draw();
 }
 function step(d){if(!tracks.length)return;let n=(i+d+tracks.length)%tracks.length;
  if(shuf&&tracks.length>1)do n=Math.floor(Math.random()*tracks.length);while(n===i);load(n)}
-$("file").onchange=e=>{for(const f of e.target.files)tracks.push({...parse(f.name),url:URL.createObjectURL(f)});draw()};
+$("file").onchange=e=>{for(const f of e.target.files){const url=URL.createObjectURL(f);cover(url,f);tracks.push({...parse(f.name),url})}draw()};
 $("play").onclick=$("mp").onclick=()=>{if(i<0){if(tracks.length)load(0)}else a.paused?a.play():a.pause()};
 $("next").onclick=$("mn").onclick=()=>step(1);
 $("prev").onclick=()=>a.currentTime>3?a.currentTime=0:step(-1);
