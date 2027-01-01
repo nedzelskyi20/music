@@ -12,6 +12,7 @@ button,.add{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
 .add{color:var(--red);text-align:center;font-weight:600}
 #q{border:0;font:inherit;color:var(--fg)}
 .row{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:8px 0;border-bottom:1px solid var(--line)}
+.row>span{padding:10px;color:var(--mut)}
 .art{width:48px;height:48px;border-radius:6px;background:linear-gradient(135deg,#fa243c,#8a2be2) center/cover;color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
 .t{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;min-width:0}.t small{display:block;color:var(--mut)}
 .on b,.act{color:var(--red)!important}
@@ -40,7 +41,19 @@ const $=id=>document.getElementById(id),a=new Audio(),covers={};
 let tracks=[],mine=[],i=-1,shuf=false,rep=false;
 try{tracks=(JSON.parse(localStorage.getItem("list"))||[]).filter(t=>t.url.startsWith("songs/"))}catch(e){}
 window.Telegram?.WebApp?.ready();window.Telegram?.WebApp?.expand();
-const save=()=>{try{localStorage.setItem("list",JSON.stringify(tracks.filter(t=>!t.url.startsWith("blob:"))))}catch(e){}};
+const db=new Promise((ok,no)=>{
+ const r=indexedDB.open("music",1);
+ r.onupgradeneeded=()=>r.result.createObjectStore("songs",{keyPath:"id",autoIncrement:true});
+ r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);
+});
+const store=async(mode,fn)=>{
+ const d=await db;
+ return new Promise((ok,no)=>{
+  const tx=d.transaction("songs",mode),q=fn(tx.objectStore("songs"));
+  tx.oncomplete=()=>ok(q.result);tx.onerror=tx.onabort=()=>no(tx.error);
+ });
+};
+const save=()=>{try{localStorage.setItem("list",JSON.stringify(tracks.filter(t=>t.url.startsWith("songs/"))))}catch(e){}};
 const time=s=>isFinite(s)?Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0"):"0:00";
 const parse=name=>{const p=name.replace(/\.[^.]+$/,"").split(" - ");
  return {title:p.length>1?p.slice(1).join(" - "):p[0],artist:p.length>1?p[0]:"Неизвестный исполнитель"}};
@@ -61,6 +74,10 @@ function cover(url,source){
   onError:()=>{}
  });
 }
+function local(name,blob,id){
+ const url=URL.createObjectURL(blob),t={...parse(name),url,id};
+ cover(url,blob);tracks.push(t);return t;
+}
 function row(t,mark,click){
  const b=document.createElement("button");b.className="row";
  b.innerHTML='<div class="art"></div><div class="t"><b></b><small></small></div><span></span>';
@@ -68,8 +85,22 @@ function row(t,mark,click){
  b.querySelector("b").textContent=t.title;b.querySelector("small").textContent=t.artist;
  b.querySelector("span").textContent=mark;b.onclick=click;return b;
 }
+function remove(n){
+ const t=tracks[n];
+ if(!confirm("Точно удалить «"+t.title+"»?"))return;
+ if(t.id)store("readwrite",s=>s.delete(t.id)).catch(()=>{});
+ tracks.splice(n,1);
+ if(n===i){a.pause();a.removeAttribute("src");i=-1;$("open").textContent="Ничего не играет";paint($("pic"),"")}
+ else if(n<i)i--;
+ save();draw();results();
+}
 function draw(){
- $("list").replaceChildren(...tracks.map((t,n)=>{const r=row(t,"",()=>load(n));if(n===i)r.classList.add("on");return r}));
+ $("list").replaceChildren(...tracks.map((t,n)=>{
+  const r=row(t,"✕",()=>load(n));
+  r.lastChild.onclick=e=>{e.stopPropagation();remove(n)};
+  if(n===i)r.classList.add("on");
+  return r;
+ }));
  if(!tracks.length)$("list").textContent="Пусто. Найдите песню и добавьте.";
 }
 function results(){
@@ -78,9 +109,9 @@ function results(){
  $("out").replaceChildren(...all.map(t=>{
   const n=tracks.findIndex(x=>x.url===t.url);
   return row(t,n<0?"＋":"✓",()=>{
-   if(n<0)tracks.push(t);
-   else{tracks.splice(n,1);if(n===i){a.pause();i=-1}else if(n<i)i--}
-   save();draw();results();
+   if(n>=0)return remove(n);
+   if(!confirm("Точно добавить «"+t.title+"»?"))return;
+   tracks.push(t);save();draw();results();
   });
  }));
  if(q&&!all.length)$("out").textContent="Ничего не найдено";
@@ -90,6 +121,9 @@ fetch("https://api.github.com/repos/nedzelskyi20/music/contents/songs")
 .then(r=>r.ok?r.json():[])
 .then(f=>{mine=f.filter(x=>/\.mp3$/i.test(x.name)).map(x=>({...parse(x.name),url:"songs/"+encodeURIComponent(x.name)}));results()})
 .catch(()=>{});
+store("readonly",s=>s.getAll())
+.then(all=>{all.forEach(s=>local(s.name,s.blob,s.id));draw()})
+.catch(()=>{});
 function load(n){
  i=n;const t=tracks[n];a.src=t.url;a.play().catch(()=>{});
  $("title").textContent=$("open").textContent=t.title;$("artist").textContent=t.artist;
@@ -97,7 +131,14 @@ function load(n){
 }
 function step(d){if(!tracks.length)return;let n=(i+d+tracks.length)%tracks.length;
  if(shuf&&tracks.length>1)do n=Math.floor(Math.random()*tracks.length);while(n===i);load(n)}
-$("file").onchange=e=>{for(const f of e.target.files){const url=URL.createObjectURL(f);cover(url,f);tracks.push({...parse(f.name),url})}draw()};
+$("file").onchange=async e=>{
+ const files=[...e.target.files];e.target.value="";
+ for(const f of files){
+  const t=local(f.name,f);draw();
+  try{t.id=await store("readwrite",s=>s.add({name:f.name,blob:f}))}
+  catch(err){alert("Не удалось сохранить: "+f.name)}
+ }
+};
 $("play").onclick=$("mp").onclick=()=>{if(i<0){if(tracks.length)load(0)}else a.paused?a.play():a.pause()};
 $("next").onclick=$("mn").onclick=()=>step(1);
 $("prev").onclick=()=>a.currentTime>3?a.currentTime=0:step(-1);
